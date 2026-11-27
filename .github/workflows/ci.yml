@@ -1,0 +1,63 @@
+name: Backend CI
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: app
+          POSTGRES_PASSWORD: local_password
+          POSTGRES_DB: stripe_webhooks_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U app -d stripe_webhooks_test"
+          --health-interval 2s
+          --health-timeout 3s
+          --health-retries 20
+    env:
+      DATABASE_URL: postgresql://app:local_password@127.0.0.1:5432/stripe_webhooks_test
+      TEST_DATABASE_URL: postgresql://app:local_password@127.0.0.1:5432/stripe_webhooks_test
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "26"
+          cache: npm
+      - run: npm ci
+      - run: npm run migrate
+      - run: npm run typecheck
+      - run: npm run lint
+      - run: npm run format:check
+      - name: Unit tests
+        run: npm run test:unit -- --reporter=default --reporter=junit --outputFile.junit=reports/unit.xml
+      - name: PostgreSQL integration tests
+        run: npm run test:integration -- --reporter=default --reporter=junit --outputFile.junit=reports/integration.xml
+      - name: Summarize tests
+        if: always()
+        run: |
+          python - <<'PY'
+          import os
+          from pathlib import Path
+          from xml.etree import ElementTree as ET
+
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+              summary.write("## Backend test results\n\n")
+              for name in ("unit", "integration"):
+                  report = Path(f"reports/{name}.xml")
+                  if not report.exists():
+                      summary.write(f"- {name}: report unavailable\n")
+                      continue
+                  root = ET.parse(report).getroot()
+                  tests = len(root.findall(".//testcase"))
+                  failed = len(root.findall(".//testcase/failure")) + len(root.findall(".//testcase/error"))
+                  skipped = len(root.findall(".//testcase/skipped"))
+                  summary.write(f"- {name}: {tests - failed - skipped} passed, {failed} failed, {skipped} skipped\n")
+          PY
