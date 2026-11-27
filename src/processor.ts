@@ -44,6 +44,14 @@ const payloadSchema = z.object({
     }),
   }),
 });
+const invoiceFields = z.object({
+  status: z.string().nullable(),
+  attempt_count: z.number().int().nonnegative(),
+  amount_due: z.number().int(),
+  amount_paid: z.number().int(),
+  currency: z.string().regex(/^[a-z]{3}$/),
+  status_transitions: z.object({ paid_at: z.number().int().nullable() }),
+});
 
 async function withSubscription(
   client: PoolClient,
@@ -100,6 +108,7 @@ async function dispatch(client: PoolClient, stripe: Stripe, event: Claim) {
     const id = refId(object.id, "cs");
     if (object.object !== "checkout.session" || !id)
       invalid("invalid_checkout_event");
+    if (object.mode === undefined) invalid("checkout_mode_missing");
     if (object.mode !== "subscription")
       return finishClaim(client, event, "ignored", async () => {});
     return serializeResource(client, id, async () => {
@@ -111,7 +120,8 @@ async function dispatch(client: PoolClient, stripe: Stripe, event: Claim) {
         session.livemode !== false ||
         session.mode !== "subscription" ||
         !subId ||
-        !customerId
+        !customerId ||
+        typeof session.payment_status !== "string"
       ) {
         invalid("invalid_checkout_snapshot");
       }
@@ -148,16 +158,20 @@ async function dispatch(client: PoolClient, stripe: Stripe, event: Claim) {
   if (object.object !== "invoice" || !id) invalid("invalid_invoice_event");
   return serializeResource(client, id, async () => {
     const latest = await stripe.invoices.retrieve(id);
+    const fields = invoiceFields.safeParse(latest);
     const related = latest.parent?.subscription_details?.subscription;
     const subId = refId(related, "sub");
     const customerId = refId(latest.customer, "cus");
     if (
       latest.id !== id ||
       latest.livemode !== false ||
+      !fields.success ||
+      (latest.parent?.type === "subscription_details" && !subId) ||
       (related && !subId) ||
       (latest.customer && !customerId)
     )
       invalid("invalid_invoice_snapshot");
+    const snapshot = fields.data;
     if (subId)
       log("subscription_reconcile", {
         eventId: event.stripe_event_id,
@@ -174,12 +188,12 @@ async function dispatch(client: PoolClient, stripe: Stripe, event: Claim) {
           id,
           customerId,
           subId,
-          latest.status,
-          latest.attempt_count,
-          latest.amount_due,
-          latest.amount_paid,
-          latest.currency,
-          stripeDate(latest.status_transitions.paid_at),
+          snapshot.status,
+          snapshot.attempt_count,
+          snapshot.amount_due,
+          snapshot.amount_paid,
+          snapshot.currency,
+          stripeDate(snapshot.status_transitions.paid_at),
         ],
       );
       if (event.event_type === "invoice.payment_failed") {

@@ -12,12 +12,59 @@ import {
   checkoutInput,
   createCheckout,
   createCustomer,
+  setupProducts,
 } from "../../src/dev-stripe.js";
 import { config, event, now, sign, testKey } from "../fixtures/stripe.js";
 import type Stripe from "stripe";
 
 afterEach(() => vi.restoreAllMocks());
 const stripe = createStripe(testKey);
+it("reuses catalog price lookup keys and refuses to duplicate archived test prices", async () => {
+  const product = "reliable_webhooks_demo_v1";
+  vi.spyOn(stripe.products, "retrieve").mockResolvedValue({
+    id: product,
+    active: true,
+    livemode: false,
+  } as Stripe.Response<Stripe.Product>);
+  const create = vi.spyOn(stripe.prices, "create");
+  const list = vi.spyOn(stripe.prices, "list");
+  const price = (interval: "month" | "year") => ({
+    id: "price_" + interval,
+    active: true,
+    livemode: false,
+    product,
+    currency: "usd",
+    unit_amount: interval === "month" ? 1200 : 12000,
+    recurring: { interval, interval_count: 1 },
+  });
+  // Listing is awaited by setup, and the SDK's pagination methods are unused here.
+  type PriceList = ReturnType<typeof stripe.prices.list>;
+  list.mockImplementation((params) => {
+    const interval = params?.lookup_keys?.[0]?.endsWith("_month")
+      ? "month"
+      : "year";
+    return Promise.resolve({ data: [price(interval)] }) as unknown as PriceList;
+  });
+  const expected = {
+    STRIPE_MONTHLY_PRICE_ID: "price_month",
+    STRIPE_YEARLY_PRICE_ID: "price_year",
+  };
+  expect(await setupProducts(stripe)).toEqual(expected);
+  expect(await setupProducts(stripe)).toEqual(expected);
+  list.mockImplementationOnce(
+    () => Promise.resolve({ data: [] }) as unknown as PriceList,
+  );
+  list.mockImplementationOnce(
+    () =>
+      Promise.resolve({
+        data: [{ ...price("month"), active: false }],
+      }) as unknown as PriceList,
+  );
+  await expect(setupProducts(stripe)).rejects.toThrow(
+    "configured_price_archived",
+  );
+  expect(create).not.toHaveBeenCalled();
+});
 const policy = {
   TRIAL_ACCESS_ENABLED: true,
   PAUSED_ACCESS_ENABLED: false,

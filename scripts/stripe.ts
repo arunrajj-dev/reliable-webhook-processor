@@ -56,6 +56,11 @@ try {
   }
   if (command === "checkout" && stripe) {
     const config = checkoutConfig.parse(process.env);
+    const input = checkoutInput.omit({ customerId: true }).parse({
+      requestId,
+      plan: values.plan,
+      trialDays: values["trial-days"],
+    });
     const customerId =
       values.customer ??
       (
@@ -67,13 +72,15 @@ try {
           }),
         )
       ).id;
-    const input = checkoutInput.parse({
-      customerId,
-      requestId,
-      plan: values.plan,
-      trialDays: values["trial-days"],
-    });
-    console.log((await createCheckout(stripe, config, input)).url);
+    console.log(
+      (
+        await createCheckout(
+          stripe,
+          config,
+          checkoutInput.parse({ ...input, customerId }),
+        )
+      ).url,
+    );
   }
   if (command === "reconcile" || command === "inspect") {
     const db = createPool(

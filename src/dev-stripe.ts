@@ -90,7 +90,15 @@ export async function setupProducts(stripe: Stripe) {
     const key = productId + "_" + interval;
     const { data } = await stripe.prices.list({
       lookup_keys: [key],
+      active: true,
     });
+    if (!data.length) {
+      const archived = await stripe.prices.list({
+        lookup_keys: [key],
+        active: false,
+      });
+      if (archived.data.length) throw new Error("configured_price_archived");
+    }
     const price =
       data[0] ??
       (await stripe.prices.create(
